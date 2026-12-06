@@ -1,6 +1,6 @@
-#!env bash
+#!/usr/bin/env bash
 
-# vim: set noet syn=bash ft=sh ff=unix fenc=utf-8 ts=2 sw=0 : # GPP default modeline for zsh script
+# vim: set ft=sh syn=bash fenc=utf-8 ff=unix fixeol et sw=4 ts=4 sts=4:
 # shellcheck shell=bash disable=SC1091,SC2155,SC3010,SC3021,SC3037 source=${GPP_HOME}
 
 # find-mirror-ubuntu.bash
