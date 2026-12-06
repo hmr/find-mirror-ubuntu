@@ -10,6 +10,8 @@
 # ORIGIN: 2022-08-03
 # LICENSE: GPL3.0
 
+PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/usr/sbin:$PATH
+
 if [[ $# -lt 3 ]]; then
 	echo "Usage: $0 <arch> <dist> <repo> [<filename>]"
 	echo
@@ -236,7 +238,7 @@ function speed_test () {
     return 2
   fi
 
-  local lines query URL_PATHNAME oldifs tmp_res tmp_arr key value
+  local lines query url_path_dl oldifs tmp_res tmp_arr key value
 
   lines=$(sort -u "${listfile}" | wc -l | tr -d " ")
 
@@ -250,7 +252,7 @@ function speed_test () {
     speed| %{speed_download}; \
     time_total| %{time_total};"
 
-  URL_PATHNAME="dists/$DIST/Contents-${ARCH}.gz"
+  url_path_dl="dists/$DIST/Contents-${ARCH}.gz"
   count2=1
 
   echo "Num of mirror sites to check: ${lines}" > /dev/stderr
@@ -262,7 +264,7 @@ function speed_test () {
     echo -n "${count2} "
     local oldifs=${IFS}
     IFS=";"
-    local tmp_res="$(curl "${CURL_COMMON_OPT[@]}" -w "${query}" -o /dev/null "${url}${URL_PATHNAME}")"
+		local tmp_res="$(curl "${CURL_COMMON_OPT[@]}" -w "${query}" -o /dev/null "${url}${url_path_dl}")"
 
     for tmp_arr in ${tmp_res// /}; do
       IFS="|"
@@ -313,13 +315,24 @@ CURL_COMMON_OPT=("--silent" "--location" "--connect-timeout" "5" "--max-time" "1
 # URL of the Launchpad mirror list
 OFFICIAL_MIRROR_PAGE="https://launchpad.net/ubuntu/+archivemirrors"
 
-ORIGINAL_PORTS_SITE="http://ports.ubuntu.com/"
-FIXED_SITES=("http://ftp.yz.yamagata-u.ac.jp/pub/linux/ubuntu/ports/")
+# Primary site
+if [[ $ARCH =~ (i386|amd64) ]]; then
+	ORIGINAL_PORTS_SITE="http://archive.ubuntu.com/ubuntu/"	# i386/amd64
+else
+	ORIGINAL_PORTS_SITE="http://ports.ubuntu.com/"					# Other architectures
+fi
 
+# Sites to add in addition to the officieal mirror list
+FIXED_SITES=("${FIXED_SITES[@]}" "http://ftp.yz.yamagata-u.ac.jp/pub/linux/ubuntu/ports/")
+
+# Path to the target DIST, REPO and ARCH
 URL_PATHNAME="dists/${DIST}/${REPO}/binary-${ARCH}/"
-RELEASE_PATHNAME="dists/${DIST}-updates/${REPO}/binary-${ARCH}/Release"
-TEMP_FILE="$(mktemp)"
 
+# Path to the file to compare timestamp
+RELEASE_PATHNAME="dists/${DIST}-updates/${REPO}/binary-${ARCH}/Release"
+
+# Internal use variables
+TEMP_FILE="$(mktemp)"
 MIRROR_LIST=()
 
 # =======================================================================================
@@ -336,7 +349,11 @@ if [[ -n ${MIRROR_FILE} ]]; then
 fi
 
 mapfile -t PORTS_RELEASE < <(check_last_update "${ORIGINAL_PORTS_SITE}${RELEASE_PATHNAME}")
-echo "ports.ubuntu.com Release file timestamp: ${PORTS_RELEASE[0]}" > /dev/stderr
+if [[ -z ${PORTS_RELEASE[0]} ]]; then
+	echo "Error: It seems that such a combination of ARCH/DIST/REPO does not exist."
+	exit 1
+fi
+echo "${ORIGINAL_PORTS_SITE}${RELEASE_PATHNAME} timestamp: $(date -d "@${PORTS_RELEASE[0]}" +'%Y-%m-%d %H:%M:%S %Z')" > /dev/stderr
 
 make_mirror_list "${TEMP_FILE}"
 
