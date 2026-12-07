@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# FIXME: `env bash` resolves bash from the caller's PATH, not the PATH set below.
-#        On macOS this may be /bin/bash 3.2, where `mapfile` (bash 4+) is unavailable.
 
 # vim: set ft=sh syn=bash fenc=utf-8 ff=unix fixeol et sw=4 ts=4 sts=4:
 # shellcheck shell=bash disable=SC1091,SC2155,SC3010,SC3021,SC3037 source=${GPP_HOME}
@@ -69,8 +67,23 @@ function get_cpu_cores() {
 }
 
 # Check the environment
-# FIXME: bash 4+ (`mapfile`) is required but not checked.
+# Args: the script's arguments (passed through when re-executing with a newer bash)
+# NOTE: This runs before anything else, so keep it parseable and runnable on bash 3.2.
 function check_env() {
+    local b
+
+    # bash 4+ is required (mapfile etc.). `#!/usr/bin/env bash` may pick up
+    # /bin/bash 3.2 on macOS, so re-execute with a newer bash if one is installed.
+    if (( BASH_VERSINFO[0] < 4 )); then
+        for b in /opt/homebrew/bin/bash /usr/local/bin/bash /opt/local/bin/bash; do
+            if [[ -x ${b} && ${b} != "${BASH}" ]] && "${b}" -c '(( BASH_VERSINFO[0] >= 4 ))' 2> /dev/null; then
+                (( DEBUG > 0 )) && echo "Re-executing with ${b}" > /dev/stderr
+                exec "${b}" "$0" "$@"
+            fi
+        done
+        echo "Error: This program needs bash 4+ (current: ${BASH_VERSION})." > /dev/stderr
+        exit 1
+    fi
     if [[ $(date -d @0 +%s 2> /dev/null) != "0" ]]; then
         echo "Error: This program needs GNU date (date -d)." > /dev/stderr
         exit 1
@@ -338,7 +351,7 @@ function speed_test () {
 # Definitions
 # =======================================================================================
 # Check the environment first, before using any external tool or bash 4+ feature
-check_env
+check_env "$@"
 
 if [[ $# -lt 3 ]]; then
     usage
