@@ -401,8 +401,16 @@ echo "Concurrency: ${OPT_MAX_CONCURRENCY}" > /dev/stderr
 
 check_env
 
-# FIXME: With a mirror file, speed_test runs before PORTS_RELEASE is fetched, so
-#        Delay is always "NA". Fetch PORTS_RELEASE first.
+# Reference timestamp of the primary site, used to calculate Delay in both modes
+# FIXME: The reference timestamp is fetched only once here. If the primary site updates
+#        during the long run, mirrors appear newer and Delay goes negative.
+mapfile -t PORTS_RELEASE < <(check_last_update "${ORIGINAL_PORTS_SITE}${RELEASE_PATHNAME}")
+if [[ -z ${PORTS_RELEASE[0]} ]]; then
+    echo "Error: It seems that such a combination of ARCH/DIST/REPO does not exist." > /dev/stderr
+    exit 1
+fi
+echo "${ORIGINAL_PORTS_SITE}${RELEASE_PATHNAME} timestamp: $(date -d "@${PORTS_RELEASE[0]}" +'%Y-%m-%d %H:%M:%S %Z')" > /dev/stderr
+
 if [[ -n ${MIRROR_FILE} ]]; then
     if (( RESTRICT > 0 )); then
         if ! [[ -r ${MIRROR_FILE} ]]; then
@@ -417,15 +425,6 @@ if [[ -n ${MIRROR_FILE} ]]; then
     fi
     exit
 fi
-
-# FIXME: The reference timestamp is fetched only once here. If the primary site updates
-#        during the long run, mirrors appear newer and Delay goes negative.
-mapfile -t PORTS_RELEASE < <(check_last_update "${ORIGINAL_PORTS_SITE}${RELEASE_PATHNAME}")
-if [[ -z ${PORTS_RELEASE[0]} ]]; then
-    echo "Error: It seems that such a combination of ARCH/DIST/REPO does not exist."
-    exit 1
-fi
-echo "${ORIGINAL_PORTS_SITE}${RELEASE_PATHNAME} timestamp: $(date -d "@${PORTS_RELEASE[0]}" +'%Y-%m-%d %H:%M:%S %Z')" > /dev/stderr
 
 make_mirror_list "${TEMP_FILE}"
 
