@@ -14,7 +14,8 @@
 
 PATH=/opt/homebrew/bin:/opt/local/bin:/usr/local/bin:/usr/bin:/usr/sbin:$PATH
 
-if [[ $# -lt 3 ]]; then
+# Show usage
+function usage() {
     echo "Usage: $0 <arch> <dist> <repo> [<filename>]"
     echo
     echo "  <arch>: Architecture (eg. amd64, i386, arm64, armhf, ppc64el, riscv64, s390x...)"
@@ -28,8 +29,7 @@ if [[ $# -lt 3 ]]; then
     echo "  OPT_SPEED_CONCURRENCY=<n>: Max number of concurrent speed tests (default: 1)."
     echo "      Concurrent downloads share your bandwidth, so measured speeds get lower."
     echo "  RESTRICT=<n>: Check at most <n> mirror sites (default: no limit)."
-    exit
-fi
+}
 
 # Delete temp file finally
 function del_temp_file() {
@@ -69,9 +69,13 @@ function get_cpu_cores() {
 }
 
 # Check the environment
-# FIXME: GNU date (`date -d`) and bash 4+ (`mapfile`) are required but not checked.
+# FIXME: bash 4+ (`mapfile`) is required but not checked.
 function check_env() {
-    if [[ ! $(curl -V | head -n 1) =~ curl ]]; then
+    if [[ $(date -d @0 +%s 2> /dev/null) != "0" ]]; then
+        echo "Error: This program needs GNU date (date -d)." > /dev/stderr
+        exit 1
+    fi
+    if [[ ! $(curl -V 2> /dev/null | head -n 1) =~ curl ]]; then
         echo "Error: This program needs cURL." > /dev/stderr
         exit 1
     fi
@@ -80,7 +84,9 @@ function check_env() {
         exit 1
     fi
     if [[ $(pgrep -V 2>& 1) =~ proctools ]]; then
-        echo "pgrep from proctools detected." > /dev/stderr
+        if (( DEBUG > 0 )); then
+            echo "pgrep from proctools detected." > /dev/stderr
+        fi
         PGREP_PROCTOOLS=1
     fi
 }
@@ -331,6 +337,14 @@ function speed_test () {
 # =======================================================================================
 # Definitions
 # =======================================================================================
+# Check the environment first, before using any external tool or bash 4+ feature
+check_env
+
+if [[ $# -lt 3 ]]; then
+    usage
+    exit
+fi
+
 trap del_temp_file SIGHUP SIGINT SIGQUIT SIGABRT SIGTERM ERR EXIT
 
 # The architecture you're looking for (e.g. amd64, arm64, armhf, ppc64el, riscv64, s390x...).
@@ -398,8 +412,6 @@ MIRROR_LIST=()
 # =======================================================================================
 (( DEBUG )) && echo "${TEMP_FILE} ${TEMP_DIR}" > /dev/stderr
 echo "Concurrency: ${OPT_MAX_CONCURRENCY}" > /dev/stderr
-
-check_env
 
 # Reference timestamp of the primary site, used to calculate Delay in both modes
 # FIXME: The reference timestamp is fetched only once here. If the primary site updates
