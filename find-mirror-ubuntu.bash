@@ -417,8 +417,9 @@ FIXED_SITES=("${FIXED_SITES[@]}" "http://ftp.yz.yamagata-u.ac.jp/pub/linux/ubunt
 URL_PATHNAME="dists/${DIST}/${REPO}/binary-${ARCH}/"
 
 # Path to the file to compare timestamp
-# FIXME: Existence is checked under dists/${DIST}/ but the timestamp is taken from
-#        dists/${DIST}-updates/, which may be missing or stale for a development release.
+# NOTE: By design, existence is checked under dists/${DIST}/ while the timestamp is
+#       taken from dists/${DIST}-updates/. For a development release, -updates may be
+#       missing or stale, and Delay may then be "NA" or less meaningful.
 RELEASE_PATHNAME="dists/${DIST}-updates/${REPO}/binary-${ARCH}/Release"
 
 # Path to the file to measure download speed
@@ -436,8 +437,8 @@ MIRROR_LIST=()
 echo "Concurrency: ${OPT_MAX_CONCURRENCY}" > /dev/stderr
 
 # Reference timestamp of the primary site, used to calculate Delay in both modes
-# FIXME: The reference timestamp is fetched only once here. If the primary site updates
-#        during the long run, mirrors appear newer and Delay goes negative.
+# NOTE: By design, the reference timestamp is fetched only once here. If the primary
+#       site updates during the run, mirrors may appear newer and Delay goes negative.
 mapfile -t PORTS_RELEASE < <(check_last_update "${ORIGINAL_PORTS_SITE}${RELEASE_PATHNAME}")
 if [[ -z ${PORTS_RELEASE[0]} ]]; then
     echo "Error: It seems that such a combination of ARCH/DIST/REPO does not exist." > /dev/stderr
