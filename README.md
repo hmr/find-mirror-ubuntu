@@ -80,6 +80,24 @@ This tool executes curl in concurrency. The maximum number of concurrent executi
 $ OPT_MAX_CONCURRENCY=4 ./find-mirror-ubuntu.bash arm64 noble main
 ```
 
+The download speed test runs sequentially by default. To run it concurrently, set `OPT_SPEED_CONCURRENCY`.
+It finishes faster, but concurrent downloads share your bandwidth, so the measured speeds become lower than the actual ones.
+When the timestamp of a mirror can't be obtained, `Delay(sec)` is shown as `NA`.
+
+```console
+$ OPT_SPEED_CONCURRENCY=4 ./find-mirror-ubuntu.bash arm64 noble main
+```
+
+### Limit the number of sites to check
+
+Set the environment variable `RESTRICT` to check at most `$RESTRICT` mirror sites. This is useful for a quick trial run.
+The primary site (`archive.ubuntu.com` or `ports.ubuntu.com`) is always included because it comes first in the list.
+When a mirror list file is given, only the first `$RESTRICT` unique URLs (sorted) in the file are checked.
+
+```console
+$ RESTRICT=20 ./find-mirror-ubuntu.bash arm64 noble main
+```
+
 ## Example of execution
 
 ```console

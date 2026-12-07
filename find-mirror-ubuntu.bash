@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# FIXME: `env bash` resolves bash from the caller's PATH, not the PATH set below.
+#        On macOS this may be /bin/bash 3.2, where `mapfile` (bash 4+) is unavailable.
 
 # vim: set ft=sh syn=bash fenc=utf-8 ff=unix fixeol et sw=4 ts=4 sts=4:
 # shellcheck shell=bash disable=SC1091,SC2155,SC3010,SC3021,SC3037 source=${GPP_HOME}
@@ -10,7 +12,7 @@
 # ORIGIN: 2022-08-03
 # LICENSE: GPL3.0
 
-PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/usr/sbin:$PATH
+PATH=/opt/homebrew/bin:/opt/local/bin:/usr/local/bin:/usr/bin:/usr/sbin:$PATH
 
 if [[ $# -lt 3 ]]; then
     echo "Usage: $0 <arch> <dist> <repo> [<filename>]"
@@ -19,12 +21,22 @@ if [[ $# -lt 3 ]]; then
     echo "  <dist>: Ubuntu version name (eg. focal, jammy, noble ...)"
     echo "  <repo>: Repository type (main, restricted, universe or multiverse)"
     echo "  <filename>: Instead of searching mirror sites, you can use existing file."
+    echo
+    echo "Environment variables:"
+    echo "  DEBUG=<n>: Verbose output to stderr (1: debug info and keep temp files, 3: also curl metrics)."
+    echo "  OPT_MAX_CONCURRENCY=<n>: Max number of concurrent existence checks (default: CPU cores)."
+    echo "  OPT_SPEED_CONCURRENCY=<n>: Max number of concurrent speed tests (default: 1)."
+    echo "      Concurrent downloads share your bandwidth, so measured speeds get lower."
+    echo "  RESTRICT=<n>: Check at most <n> mirror sites (default: no limit)."
     exit
 fi
 
 # Delete temp file finally
 function del_temp_file() {
-    [[ -n "${TEMP_FILE}" && ${DEBUG} -lt 1 ]] && rm "${TEMP_FILE}"
+    if (( DEBUG < 1 )); then
+        [[ -n "${TEMP_FILE}" ]] && rm -f "${TEMP_FILE}"
+        [[ -n "${TEMP_DIR}" ]] && rm -rf "${TEMP_DIR}"
+    fi
     exit
 }
 
@@ -57,6 +69,7 @@ function get_cpu_cores() {
 }
 
 # Check the environment
+# FIXME: GNU date (`date -d`) and bash 4+ (`mapfile`) are required but not checked.
 function check_env() {
     if [[ ! $(curl -V | head -n 1) =~ curl ]]; then
         echo "Error: This program needs cURL." > /dev/stderr
@@ -89,6 +102,7 @@ function pgrep_bin() {
 function check_last_update() {
     (($# < 1)) && return 1
     local target_url=$1
+    local header value content_length last_modified
 
     (( DEBUG > 0 )) && echo "  Processing $target_url" > /dev/stderr
 
@@ -201,8 +215,14 @@ function make_mirror_list() {
     for url in $(curl -s $OFFICIAL_MIRROR_PAGE | grep -Po 'https*://.*(?=">https*</a>)'); do
         MIRROR_LIST+=( "$url" )
     done
+    echo " Done. Total ${#MIRROR_LIST[@]} sites." > /dev/stderr
+
+    # Limit the number of sites to check
+    if (( RESTRICT > 0 && ${#MIRROR_LIST[@]} > RESTRICT )); then
+        MIRROR_LIST=( "${MIRROR_LIST[@]:0:RESTRICT}" )
+        echo "RESTRICT=${RESTRICT}: checking only the first ${RESTRICT} sites." > /dev/stderr
+    fi
     local max=${#MIRROR_LIST[@]}
-        echo " Done. Total ${max} sites." > /dev/stderr
 
         local count=1
         for url in "${MIRROR_LIST[@]}"; do
@@ -210,9 +230,7 @@ function make_mirror_list() {
 
             # Concurrent execution
             # Sleep if the num of processes reaches the limit
-            while (( $(running_jobs_count) >= OPT_MAX_CONCURRENCY )); do
-                sleep 1
-            done
+            throttle "${OPT_MAX_CONCURRENCY}"
             check_site_loop &
             C_PID+=($!)
             sleep 0.05
@@ -226,6 +244,49 @@ function make_mirror_list() {
         done
 }
 
+# Wait until the number of running background jobs drops below the limit
+# Args: max
+function throttle() {
+    local max=$1
+    while (( $(running_jobs_count) >= max )); do
+        sleep 0.2
+    done
+}
+
+# Measure download speed and mirroring delay of one site
+# Args: idx url
+# Output: one line "idx url speed(MiB/s) delay(sec)" to stdout
+#         delay is "NA" when the timestamp can't be obtained
+function measure_site() {
+    (($# < 2)) && return 1
+    local idx=$1 url=$2
+    local res speed_bps code size time_total remote_ip effective_url speed delay
+    local -a url_release
+
+    # Download up to the first 5MiB of Contents-<ARCH>.gz
+    res="$(curl "${CURL_COMMON_OPT[@]}" \
+        -w '%{speed_download}|%{response_code}|%{size_download}|%{time_total}|%{remote_ip}|%{url_effective}' \
+        -r 0-$((5 * 1024 * 1024)) -o /dev/null "${url}${URL_PATHNAME_DL}")"
+    IFS='|' read -r speed_bps code size time_total remote_ip effective_url <<< "${res}"
+    if (( DEBUG > 2 )); then
+        echo "  [${idx}] ${url} code=${code} size=${size} speed=${speed_bps}" \
+            "time_total=${time_total} remote_ip=${remote_ip} effective_url=${effective_url}" > /dev/stderr
+    fi
+    speed=$(awk -v s="${speed_bps:-0}" 'BEGIN { printf "%.1f", s / 1048576 }')
+
+    # Compare the last update date of Release file with the primary site
+    mapfile -t url_release < <(check_last_update "${url}${RELEASE_PATHNAME}")
+    if [[ -n ${url_release[0]} && -n ${PORTS_RELEASE[0]} ]]; then
+        delay=$(( PORTS_RELEASE[0] - url_release[0] ))
+    else
+        delay="NA"
+    fi
+
+    printf '%s %s %s %s\n' "${idx}" "${url}" "${speed}" "${delay}"
+}
+
+# Measure all the sites in the list, OPT_SPEED_CONCURRENCY sites at a time
+# Args: listfile
 function speed_test () {
     local funcname="speed_test"
     if [[ $# -lt 1 ]]; then
@@ -238,55 +299,33 @@ function speed_test () {
         return 2
     fi
 
-    local lines query url_path_dl oldifs tmp_res tmp_arr key value
+    local lines url idx=0 pid
+    local -a pids=()
 
     lines=$(sort -u "${listfile}" | wc -l | tr -d " ")
 
-    query="original_url| %{url}; \
-        effective_url| %{url_effective}; \
-        redirect| %{redirect_url}; \
-        remote_ip| %{remote_ip}; \
-        scheme| %{scheme}; \
-        code| %{response_code}; \
-        size| %{size_download}; \
-        speed| %{speed_download}; \
-        time_total| %{time_total};"
-
-    url_path_dl="dists/$DIST/Contents-${ARCH}.gz"
-    count2=1
-
     echo "Num of mirror sites to check: ${lines}" > /dev/stderr
-    echo "Arch: ${ARCH}, Dist: ${DIST}, Repo: ${REPO}" > /dev/stderr
-    # echo "Idx URL Speed(MiB/s) Orig_date Mirror_date"
-    echo "Idx URL Speed(MiB/s) Delay(sec)"
+    echo "Arch: ${ARCH}, Dist: ${DIST}, Repo: ${REPO}, Concurrency: ${OPT_SPEED_CONCURRENCY}" > /dev/stderr
+
+    # Each job writes its result line into its own file to avoid interleaved output
     while read -r url; do
-        echo -n "$((lines - count2 + 1)) " > /dev/stderr
-        echo -n "${count2} "
-        local oldifs=${IFS}
-        IFS=";"
-        local tmp_res="$(curl "${CURL_COMMON_OPT[@]}" -w "${query}" -o /dev/null "${url}${url_path_dl}")"
-
-        for tmp_arr in ${tmp_res// /}; do
-            IFS="|"
-            read -r key value< <(echo "${tmp_arr}")
-            (( DEBUG > 2 )) && echo "${key} = ${value}"
-            if [[ ${key} == "speed" ]]; then
-                local value="$(echo "scale=1; ${value} / 1024 / 1024" | bc)"
-                echo -n "${url} ${value}"
-            fi
-        done
-        IFS=${oldifs}
-
-        # Print last update date of Release file
-        mapfile -t url_release < <(check_last_update "${url}${RELEASE_PATHNAME}")
-        # echo -n " ${PORTS_RELEASE[0]} ${url_release[0]}"
-        # echo " $((PORTS_RELEASE[0] - url_release[0] > 0 ? PORTS_RELEASE[0] - url_release[0] : 0))"
-        echo " $(( PORTS_RELEASE[0] - url_release[0] ))"
-
-        (( count2++ ))
+        idx=$(( idx + 1 ))
+        throttle "${OPT_SPEED_CONCURRENCY}"
+        echo -n "$(( lines - idx + 1 )) " > /dev/stderr
+        measure_site "${idx}" "${url}" > "${TEMP_DIR}/$(printf '%08d' "${idx}")" &
+        pids+=($!)
     done < <(sort -u "${listfile}")
 
+    for pid in "${pids[@]}"; do
+        wait "${pid}"
+    done
     echo > /dev/stderr
+
+    # Output in the order of the index
+    echo "Idx URL Speed(MiB/s) Delay(sec)"
+    if (( idx > 0 )); then
+        cat "${TEMP_DIR}"/*
+    fi
 }
 
 # =======================================================================================
@@ -309,6 +348,19 @@ MIRROR_FILE=$4
 # Max concurrency
 OPT_MAX_CONCURRENCY=$(( OPT_MAX_CONCURRENCY ? OPT_MAX_CONCURRENCY : $(get_cpu_cores || echo 4) ))
 
+# Max number of mirror sites to check (unset or empty: no limit)
+if [[ -n ${RESTRICT} && ! ${RESTRICT} =~ ^[1-9][0-9]*$ ]]; then
+    echo "Error: RESTRICT must be a positive integer: '${RESTRICT}'" > /dev/stderr
+    exit 1
+fi
+
+# Max concurrency of speed tests (default: 1 = sequential, for accurate measurement)
+OPT_SPEED_CONCURRENCY=${OPT_SPEED_CONCURRENCY:-1}
+if [[ ! ${OPT_SPEED_CONCURRENCY} =~ ^[1-9][0-9]*$ ]]; then
+    echo "Error: OPT_SPEED_CONCURRENCY must be a positive integer: '${OPT_SPEED_CONCURRENCY}'" > /dev/stderr
+    exit 1
+fi
+
 # Common curl options
 CURL_COMMON_OPT=("--silent" "--location" "--connect-timeout" "5" "--max-time" "10")
 
@@ -329,25 +381,45 @@ FIXED_SITES=("${FIXED_SITES[@]}" "http://ftp.yz.yamagata-u.ac.jp/pub/linux/ubunt
 URL_PATHNAME="dists/${DIST}/${REPO}/binary-${ARCH}/"
 
 # Path to the file to compare timestamp
+# FIXME: Existence is checked under dists/${DIST}/ but the timestamp is taken from
+#        dists/${DIST}-updates/, which may be missing or stale for a development release.
 RELEASE_PATHNAME="dists/${DIST}-updates/${REPO}/binary-${ARCH}/Release"
+
+# Path to the file to measure download speed
+URL_PATHNAME_DL="dists/${DIST}/Contents-${ARCH}.gz"
 
 # Internal use variables
 TEMP_FILE="$(mktemp)"
+TEMP_DIR="$(mktemp -d)"
 MIRROR_LIST=()
 
 # =======================================================================================
 # Entry point
 # =======================================================================================
-(( DEBUG )) && echo "${TEMP_FILE}" > /dev/stderr
+(( DEBUG )) && echo "${TEMP_FILE} ${TEMP_DIR}" > /dev/stderr
 echo "Concurrency: ${OPT_MAX_CONCURRENCY}" > /dev/stderr
 
 check_env
 
+# FIXME: With a mirror file, speed_test runs before PORTS_RELEASE is fetched, so
+#        Delay is always "NA". Fetch PORTS_RELEASE first.
 if [[ -n ${MIRROR_FILE} ]]; then
-    speed_test "${MIRROR_FILE}"
+    if (( RESTRICT > 0 )); then
+        if ! [[ -r ${MIRROR_FILE} ]]; then
+            echo "Error: file '${MIRROR_FILE}' can't read." > /dev/stderr
+            exit 1
+        fi
+        echo "RESTRICT=${RESTRICT}: checking only the first ${RESTRICT} sites." > /dev/stderr
+        sort -u "${MIRROR_FILE}" | head -n "${RESTRICT}" > "${TEMP_FILE}"
+        speed_test "${TEMP_FILE}"
+    else
+        speed_test "${MIRROR_FILE}"
+    fi
     exit
 fi
 
+# FIXME: The reference timestamp is fetched only once here. If the primary site updates
+#        during the long run, mirrors appear newer and Delay goes negative.
 mapfile -t PORTS_RELEASE < <(check_last_update "${ORIGINAL_PORTS_SITE}${RELEASE_PATHNAME}")
 if [[ -z ${PORTS_RELEASE[0]} ]]; then
     echo "Error: It seems that such a combination of ARCH/DIST/REPO does not exist."
