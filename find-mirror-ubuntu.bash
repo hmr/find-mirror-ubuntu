@@ -26,6 +26,7 @@ function usage() {
     echo "  OPT_MAX_CONCURRENCY=<n>: Max number of concurrent existence checks (default: CPU cores)."
     echo "  OPT_SPEED_CONCURRENCY=<n>: Max number of concurrent speed tests (default: 1)."
     echo "      Concurrent downloads share your bandwidth, so measured speeds get lower."
+    echo "  OPT_SPEED_SIZE=<n>: Size in MiB to download for each speed test (default: 5)."
     echo "  RESTRICT=<n>: Check at most <n> mirror sites (default: no limit)."
 }
 
@@ -282,10 +283,11 @@ function measure_site() {
     local res speed_bps code size time_total remote_ip effective_url speed delay
     local -a url_release
 
-    # Download up to the first 5MiB of Contents-<ARCH>.gz
+    # Download up to the first OPT_SPEED_SIZE MiB of Contents-<ARCH>.gz
+    # (byte range end is inclusive, hence -1)
     res="$(curl "${CURL_COMMON_OPT[@]}" \
         -w '%{speed_download}|%{response_code}|%{size_download}|%{time_total}|%{remote_ip}|%{url_effective}' \
-        -r 0-$((5 * 1024 * 1024)) -o /dev/null "${url}${URL_PATHNAME_DL}")"
+        -r 0-$(( OPT_SPEED_SIZE * 1024 * 1024 - 1 )) -o /dev/null "${url}${URL_PATHNAME_DL}")"
     IFS='|' read -r speed_bps code size time_total remote_ip effective_url <<< "${res}"
     if (( DEBUG > 2 )); then
         echo "  [${idx}] ${url} code=${code} size=${size} speed=${speed_bps}" \
@@ -324,7 +326,7 @@ function speed_test () {
     lines=$(sort -u "${listfile}" | wc -l | tr -d " ")
 
     echo "Num of mirror sites to check: ${lines}" > /dev/stderr
-    echo "Arch: ${ARCH}, Dist: ${DIST}, Repo: ${REPO}, Concurrency: ${OPT_SPEED_CONCURRENCY}" > /dev/stderr
+    echo "Arch: ${ARCH}, Dist: ${DIST}, Repo: ${REPO}, Concurrency: ${OPT_SPEED_CONCURRENCY}, Size: ${OPT_SPEED_SIZE}MiB" > /dev/stderr
 
     # Each job writes its result line into its own file to avoid interleaved output
     while read -r url; do
@@ -385,6 +387,13 @@ fi
 OPT_SPEED_CONCURRENCY=${OPT_SPEED_CONCURRENCY:-1}
 if [[ ! ${OPT_SPEED_CONCURRENCY} =~ ^[1-9][0-9]*$ ]]; then
     echo "Error: OPT_SPEED_CONCURRENCY must be a positive integer: '${OPT_SPEED_CONCURRENCY}'" > /dev/stderr
+    exit 1
+fi
+
+# Size in MiB to download for each speed test (default: 5)
+OPT_SPEED_SIZE=${OPT_SPEED_SIZE:-5}
+if [[ ! ${OPT_SPEED_SIZE} =~ ^[1-9][0-9]*$ ]]; then
+    echo "Error: OPT_SPEED_SIZE must be a positive integer (MiB): '${OPT_SPEED_SIZE}'" > /dev/stderr
     exit 1
 fi
 

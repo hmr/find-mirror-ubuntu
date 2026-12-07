@@ -88,6 +88,15 @@ When the timestamp of a mirror can't be obtained, `Delay(sec)` is shown as `NA`.
 $ OPT_SPEED_CONCURRENCY=4 ./find-mirror-ubuntu.bash arm64 noble main
 ```
 
+### Adjust download size of the speed test
+
+The speed test downloads the first 5MiB of `Contents-<ARCH>.gz` from each mirror. The size can be changed in MiB with `OPT_SPEED_SIZE`.
+A larger size gives a more stable result but takes longer. Each download is limited to 10 seconds, so with a large size the speed of slow mirrors is measured from a partial download. If the file is smaller than the size, the whole file is downloaded.
+
+```console
+$ OPT_SPEED_SIZE=20 ./find-mirror-ubuntu.bash arm64 noble main
+```
+
 ### Limit the number of sites to check
 
 Set the environment variable `RESTRICT` to check at most `$RESTRICT` mirror sites. This is useful for a quick trial run.
