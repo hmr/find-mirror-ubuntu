@@ -108,7 +108,7 @@ function check_last_update() {
                 ;;
         esac
         shopt -u nocasematch
-    done < <(curl "${CURL_COMMON_OPT[@]}" -I "$target_url")
+    done < <(curl "${CURL_COMMON_OPT[@]}" --head "$target_url")
 
     if (( DEBUG > 0 )); then
         echo "last_modified=${last_modified}" > /dev/stderr
