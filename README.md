@@ -1,140 +1,197 @@
 # find-mirror-ubuntu
 
-This tool searches for Ubuntu Linux mirror repositories accessible via http, checks existence of the architecture and the version, checks the download speed, and finally outputs the results as a list.
+Find Ubuntu mirrors that actually serve **your architecture and release**, and rank them by **download speed** and **how up to date they are**.
 
-## Key features
+Launchpad lists hundreds of Ubuntu mirrors, but many of them don't carry `ubuntu-ports` (arm64, riscv64, ...), lag behind the primary archive, or are simply slow from where you are. This script checks them all from your own network and tells you which ones are worth putting in your apt sources.
 
-- Generates <ins>up-to-date mirror list</ins> by checking launchpad.net
-- Checks all mirror sites for the <ins>existence of the **architecture** and **version**</ins> you entered.
-- Checks not only `ubuntu` directory <ins>but also `ubuntu-ports` directory</ins>.
-- Checks <ins>download speed</ins> by downloading `"Contents-<ARCH>.gz"` file.
-- Checks <ins>mirroring delay</ins> by checking timestamp of `"Release:` file.
-- Outputs the list of mirrors that <ins>you can `apt update / upgrade / install`</ins> by writing into `/etc/apt/sources.list.d/ubuntu.list`.
+```console
+$ ./find-mirror-ubuntu.bash riscv64 noble main 2>/dev/null | rank
+Idx  URL                                                     Speed(MiB/s)  Delay(sec)
+1    http://ftp.yz.yamagata-u.ac.jp/pub/linux/ubuntu/ports/  6.9           0
+5    http://ports.ubuntu.com/                                1.7           0
+6    http://ports.ubuntu.com/ubuntu-ports/                   1.7           0
+2    http://mirror.aarnet.edu.au/ubuntu-ports/               2.8           49168
+7    https://mirror.aarnet.edu.au/ubuntu-ports/              2.6           49168
+3    http://mirror.solnode.io/ubuntu-ports/                  0.0           NA
+4    http://mirror.solnode.io/ubuntu/releases/               0.0           NA
+```
 
-## Prerequisites
+(`rank` is a small helper for sorting the output. See [Rank the results](#rank-the-results).)
 
-This tool needs external softwares below:
+## Contents
 
-- bash 4.4+
-- GNU Grep
-- cURL
+- [Quick start](#quick-start)
+- [How it works](#how-it-works)
+- [Requirements](#requirements)
+- [Usage](#usage)
+- [Reading the output](#reading-the-output)
+- [Recipes](#recipes)
+- [Good to know](#good-to-know)
+- [Troubleshooting](#troubleshooting)
+- [License](#license)
+
+## Quick start
+
+```console
+$ git clone <this repository> && cd find-mirror-ubuntu
+$ RESTRICT=40 ./find-mirror-ubuntu.bash arm64 noble main   # quick trial: first 40 mirrors only
+$ ./find-mirror-ubuntu.bash arm64 noble main > result.txt  # full run: all mirrors (takes a while)
+```
+
+Progress goes to stderr, and the result table goes to stdout, so `> result.txt` saves only the table.
+
+## How it works
+
+1. **Reference timestamp.** Reads the `Last-Modified` time of the `Release` file on the primary site:
+   `http://archive.ubuntu.com/ubuntu/` for `amd64`/`i386`, and `http://ports.ubuntu.com/` for everything else.
+   If that file doesn't exist, the ARCH / CODE NAME / REPO TYPE combination is rejected.
+2. **Mirror discovery.** Collects every http(s) mirror listed on [launchpad.net/ubuntu/+archivemirrors](https://launchpad.net/ubuntu/+archivemirrors), plus the primary site.
+3. **Existence check (concurrent).** For each mirror, checks that `dists/<CODE NAME>/<REPO TYPE>/binary-<ARCH>/` exists.
+   The `ubuntu-ports/` directory on the same host is tried too, because many hosts serve ports there.
+4. **Speed and delay test (sequential by default).** For each mirror that passed:
+   - downloads the first 5MiB of `dists/<CODE NAME>/Contents-<ARCH>.gz` and records the speed;
+   - compares its `Release` timestamp with the reference from step 1.
+
+Nothing on your system is modified. The script only reads from the network and writes a table.
+
+## Requirements
+
+| Tool | Why | Note |
+|---|---|---|
+| bash 4+ | `mapfile` etc. | macOS ships bash 3.2. The script re-executes itself with a Homebrew or MacPorts bash if it finds one |
+| GNU grep | `grep -P` | |
+| GNU date | `date -d` | On macOS, install coreutils with `date` on your PATH |
+| curl | all network access | |
+| awk | number formatting | any awk |
+
+All of these except awk are checked at startup. If one is missing, the script stops with a message that names it.
 
 ## Usage
 
-    ./find-mirror-ubuntu.bash <ARCH> <CODE NAME> <REPO TYPE> [mirror list]
-
-where
-
-- ARCH: Architecture type. e.g. `amd64`, `i386`, `arm64`, `riscv64` and so on.
-- CODE NAME: Codename of the release. e.g. `focal`, `jammy`, `noble` and so on.
-- REPO TYPE: One of {`main`, `restricted`, `universe`, `multiverse`}.
-- mirror file: Filename of the mirror list. (optional)
-
-### Make an up-to-date mirror list
-
-```console
-$ ./find-mirror-ubuntu.bash riscv64 noble main | (read -r header && echo "$header" && sort -k 4n -k 3nr) | column -t | tee mirrorlist.txt
+```
+./find-mirror-ubuntu.bash <ARCH> <CODE NAME> <REPO TYPE> [URL LIST FILE]
 ```
 
-This displays a list of mirrors which is ordered by delay and download speed from ports.ubuntu.com. The higher the line means smaller mirroring delay and faster download speed.
+| Argument | Example | Description |
+|---|---|---|
+| `ARCH` | `amd64`, `arm64`, `riscv64` | Architecture |
+| `CODE NAME` | `jammy`, `noble` | Release codename |
+| `REPO TYPE` | `main` | One of `main`, `restricted`, `universe`, `multiverse` |
+| `URL LIST FILE` | `urls.txt` | Optional. Skip discovery and test only these URLs (one per line, ending with `/`) |
 
-#### Practical way
+Run the script with no arguments to print this help.
 
-Make some mirror lists by the command above and aggregate by the command below:
+### Environment variables
 
-```console
-$ for file in mirrorlist*.txt; do tail -n +2 $file; done | awk '{counts[$2]++; sum3[$2]+=$3; sum4[$2]+=$4} END {for (k in counts) print k, counts[k], sum3[k]/counts[k], sum4[k]/counts[k]}' | sort -k 2nr -k 4n -k 3nr | column -t
-8  https://mirror.coganng.com/ubuntu-ports/                 13.05
-8  https://jp.mirror.coganng.com/ubuntu-ports/              13.5125
-8  https://in.mirror.coganng.com/ubuntu-ports/              7.2
-8  http://ports.ubuntu.com/ubuntu-ports/                    9.1
-8  http://ports.ubuntu.com/                                 8.5875
-8  http://mirror.coganng.com/ubuntu-ports/                  10.5625
-8  http://jp.mirror.coganng.com/ubuntu-ports/               13.7125
-8  http://in.mirror.coganng.com/ubuntu-ports/               7.2375
-4  http://plug-mirror.rcac.purdue.edu/ubuntu-ports/         8.2
-4  http://kambing.uu.sg/ubuntu/                             14.85
-4  http://kambing.uu.sg/ubuntu-ports/                       13.275
-3  https://mirror.twds.com.tw/ubuntu/                       19.4
-3  https://mirror.twds.com.tw/ubuntu-ports/                 19.0333
-.....
+| Variable | Default | Description |
+|---|---|---|
+| `RESTRICT` | no limit | Check at most this many mirrors. The primary site is always included |
+| `OPT_MAX_CONCURRENCY` | CPU cores | Concurrent existence checks (step 3) |
+| `OPT_SPEED_CONCURRENCY` | `1` | Concurrent speed tests (step 4). See [Good to know](#good-to-know) before raising it |
+| `OPT_SPEED_SIZE` | `5` | MiB downloaded per speed test |
+| `DEBUG` | off | `1`: debug log on stderr and keep temporary files. `3`: also per-download details (HTTP code, size, time, IP) |
+
+## Reading the output
+
+```
+Idx  URL                                         Speed(MiB/s)  Delay(sec)
 ```
 
-This command removes the 1st column, count the mirror site url, and calculate the avarage download speed. The upper row means more frequent update and faster download speed.
+| Column | Meaning |
+|---|---|
+| `Idx` | Position in the tested list. Only used to identify a row |
+| `URL` | Mirror URL. This is what goes into your apt sources |
+| `Speed(MiB/s)` | Download speed measured from your machine. `0.0` usually means the download failed |
+| `Delay(sec)` | How far the mirror is behind the primary site, in seconds. Smaller is better |
 
-### Get Verbose output
+How to read `Delay(sec)`:
 
-Set `DEBUG` envitonment variable and you'll get verbose (debug) information.
+- `0`: the mirror has the same `Release` as the primary site, so it is up to date.
+- A positive number: the mirror is that many seconds behind.
+- A negative number: the primary site was updated while the script was running (the reference is taken only once at startup). Treat it as up to date.
+- `NA`: the mirror's timestamp couldn't be read. Usually the mirror is broken or unreachable.
 
-```console
-$ DEBUG=1 ./find-mirror-ubuntu.bash riscv64 noble main | (read -r header && echo "$header" && sort -k 4n -k 3nr) | column -t | tee mirrorlist.txt
-```
-You can get more verbose output by `DEBUG=2`
+## Recipes
 
+### Rank the results
 
-### Adjust concurrency
+The raw output is in test order. Define this helper once in your shell:
 
-This tool executes curl in concurrency. The maximum number of concurrent executions can be adjusted using the environment variable `OPT_MAX_CONCURRENCY`. The default value is the number of CPU cores.
-
-```console
-$ OPT_MAX_CONCURRENCY=4 ./find-mirror-ubuntu.bash arm64 noble main
-```
-
-The download speed test runs sequentially by default. To run it concurrently, set `OPT_SPEED_CONCURRENCY`.
-It finishes faster, but concurrent downloads share your bandwidth, so the measured speeds become lower than the actual ones.
-When the timestamp of a mirror can't be obtained, `Delay(sec)` is shown as `NA`.
-
-```console
-$ OPT_SPEED_CONCURRENCY=4 ./find-mirror-ubuntu.bash arm64 noble main
-```
-
-### Adjust download size of the speed test
-
-The speed test downloads the first 5MiB of `Contents-<ARCH>.gz` from each mirror. The size can be changed in MiB with `OPT_SPEED_SIZE`.
-A larger size gives a more stable result but takes longer. Each download is limited to 10 seconds, so with a large size the speed of slow mirrors is measured from a partial download. If the file is smaller than the size, the whole file is downloaded.
-
-```console
-$ OPT_SPEED_SIZE=20 ./find-mirror-ubuntu.bash arm64 noble main
+```bash
+rank() {
+    (read -r header && echo "$header" \
+        && sort -k 4n -k 3nr \
+        | awk '$4 != "NA" {print; next} {na = na $0 "\n"} END {printf "%s", na}') \
+    | column -t
+}
 ```
 
-### Limit the number of sites to check
-
-Set the environment variable `RESTRICT` to check at most `$RESTRICT` mirror sites. This is useful for a quick trial run.
-The primary site (`archive.ubuntu.com` or `ports.ubuntu.com`) is always included because it comes first in the list.
-When a mirror list file is given, only the first `$RESTRICT` unique URLs (sorted) in the file are checked.
+Then:
 
 ```console
-$ RESTRICT=20 ./find-mirror-ubuntu.bash arm64 noble main
+$ ./find-mirror-ubuntu.bash arm64 noble main | rank | tee mirrorlist.txt
 ```
 
-## Example of execution
+It sorts by delay (smallest first), then by speed (fastest first), and moves the `NA` rows to the bottom.
+Plain `sort -n` would treat `NA` as `0` and mix broken mirrors in with up-to-date ones.
+
+### Re-test only a few candidates
+
+Speed changes over time. To re-measure your shortlist without discovering all the mirrors again, extract the URLs from a saved result and pass the file:
 
 ```console
-$ ./find-mirror-ubuntu.bash riscv64 noble main | (read -r header && echo "$header" && sort -k 4n -k 3nr) | column -t
-Concurrency: 12
-pgrep from proctools detected.
-ports.ubuntu.com Release file timestamp: 1723901682
-Fetching mirror list from 'https://launchpad.net/ubuntu/+archivemirrors' Done. Total 849 sites.
-[1/849] http://ports.ubuntu.com/
-[2/849] http://ftp.yz.yamagata-u.ac.jp/pub/linux/ubuntu/ports/
-[3/849] https://mirrors.dc.clear.net.ar/ubuntu/
-[4/849] http://mirrors.dc.clear.net.ar/ubuntu/
-[5/849] https://mirror.sitsa.com.ar/ubuntu/
-[6/849] http://mirror.sitsa.com.ar/ubuntu/
-[7/849] https://ubuntu.zero.com.ar/ubuntu/
-[8/849] http://ubuntu.zero.com.ar/ubuntu/
-...
+$ awk 'NR > 1 && $4 != "NA" {print $2}' mirrorlist.txt | head -n 10 > candidates.txt
+$ ./find-mirror-ubuntu.bash arm64 noble main candidates.txt | rank
+```
 
-Checking download speed.
-Wait until all the processes have finished...
-Num of mirror sites to check: 94
-Arch: riscv64, Dist: noble, Repo: main
-94 93 92 91 90 89 88 87 86 85 84 83 82 81 80 79 78 77 76 75 74 73 72 71 70 69 68 67 66 65 64 63 62 61 60 59 58 57 56 55 54 53 52 51 50 49 48 47 46 45 44 43 42 41 40 39 38 37 36 35 34 33 32 31 30 29 28 27 26 25 24 23 22 21 20 19 18 17 16 15 14 13 12 11 10 9 8 7 6 5 4 3 2 1
-Idx  URL                                                     Speed(MiB/s)  Diff
-77   https://mirror.twds.com.tw/ubuntu/                      22.4          0
-29   http://mirror.twds.com.tw/ubuntu-ports/                 20.8          0
-62   https://ftp.lanet.kr/ubuntu-ports/                      20.7          0
-76   https://mirror.twds.com.tw/ubuntu-ports/                19.2          0
-30   http://mirror.twds.com.tw/ubuntu/                       17.8          0
+The file must contain URLs only. A saved result table can't be passed as it is.
+
+### Combine several runs
+
+A single run is noisy. Run the script several times (e.g. at different times of day), save each result as `mirrorlist*.txt`, and average them:
+
+```console
+$ for f in mirrorlist*.txt; do tail -n +2 "$f"; done \
+    | awk '{n[$2]++; s[$2]+=$3; if ($4 != "NA") {nd[$2]++; d[$2]+=$4}}
+           END {for (k in n) printf "%s %d %.1f %s\n", k, n[k], s[k]/n[k], (nd[k] ? sprintf("%.0f", d[k]/nd[k]) : "NA")}' \
+    | sort -k 2nr -k 4n -k 3nr \
+    | (echo "URL Count Speed(MiB/s) Delay(sec)"; cat) | column -t
+URL                                          Count  Speed(MiB/s)  Delay(sec)
+http://ports.ubuntu.com/ubuntu-ports/        17     8.1           -617
+http://ports.ubuntu.com/                     17     7.9           -617
+https://jp.mirror.coganng.com/ubuntu-ports/  17     12.2          1868
+https://mirror.coganng.com/ubuntu-ports/     17     11.0          1868
 ...
 ```
+
+`Count` is how many runs the mirror passed. Mirrors that appear in every run and have small delay are the reliable ones.
+
+### Use a mirror in apt
+
+Pick a URL from the top of the list, and replace the URI in your apt sources with it. On Ubuntu 24.04 and later, edit the `URIs:` line in `/etc/apt/sources.list.d/ubuntu.sources`. On older releases, edit the `deb` lines in `/etc/apt/sources.list`. Then run:
+
+```console
+$ sudo apt update
+```
+
+## Good to know
+
+- **Concurrent speed tests share your bandwidth.** With `OPT_SPEED_CONCURRENCY` above 1, the run is much faster (28s → 7s for 6 mirrors with 6 jobs), but each mirror gets a share of your line, so absolute speeds are lower. Use it to shortlist, then re-test the shortlist sequentially.
+- **Download size affects the speed.** The measured speed includes the time to connect, so a small `OPT_SPEED_SIZE` shows lower speeds (1MiB: 0.5 MiB/s vs. 20MiB: 4.6 MiB/s on the same mirror). Only compare results measured with the same size.
+- **Each download is limited to 10 seconds.** With a large size, slow mirrors are measured from a partial download.
+- **`RESTRICT` limits mirrors, not URLs.** Each mirror may also be tested under its `ubuntu-ports/` path, so more than `RESTRICT` rows can appear.
+- **Development releases.** `Delay(sec)` is based on `dists/<CODE NAME>-updates/`, which may not exist yet before release. Expect `NA` there.
+
+## Troubleshooting
+
+| Symptom | Cause / fix |
+|---|---|
+| `Error: This program needs bash 4+` | No bash 4+ found. Install one with `brew install bash` (or MacPorts) |
+| `Error: This program needs GNU date (date -d).` | Install GNU coreutils and put its `date` before `/bin` on your PATH |
+| `Error: It seems that such a combination of ARCH/DIST/REPO does not exist.` | Check the spelling of the arguments. amd64/i386 live on `archive.ubuntu.com`, all other architectures live on `ports.ubuntu.com` |
+| Every row has `NA` and `0.0` | The URL list file has a header or extra columns, or your network blocks the mirrors. Try `DEBUG=1` |
+| The run seems stuck | The speed test is sequential and takes up to 10 s per mirror. Use `RESTRICT` for a quick trial, or watch the countdown on stderr |
+
+## License
+
+GPL-3.0. See [LICENSE](LICENSE).
